@@ -1,0 +1,36 @@
+// 範本：複製成 wrangler.jsonc 後填入自己的網域和 database_id（wrangler.jsonc 不進版控）
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "sitcon-yda",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  "routes": [{ "pattern": "<你的網域，例如 sign.example.org>", "custom_domain": true }],
+  // 只用自訂網域，關掉 *.workers.dev 網址，避免同時有兩個網址
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    // 所有請求都先經過 Worker，才能統一強制 HTTPS 和加安全標頭
+    "run_worker_first": true
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "yda-signature",
+      "database_id": "<wrangler d1 create 輸出的 database_id>"
+    }
+  ],
+  "r2_buckets": [{ "binding": "SIGNATURES", "bucket_name": "yda-signatures" }],
+  // 簽名狀態改由 Apps Script 定時來拉，Worker 不需要排程
+  "triggers": { "crons": [] },
+  "vars": {
+    // 設為 "true" 即停止收簽名
+    "SIGNING_CLOSED": "false",
+    // http:// 一律轉到 https://（本地開發在 .dev.vars 關掉）
+    "FORCE_HTTPS": "true"
+  }
+  // Secrets（wrangler secret put）：
+  //   SHARED_SECRET     與 Apps Script 共用的密鑰
+  //   ADMIN_PASSWORD    管理頁登入密碼
+}

@@ -1,0 +1,3 @@
+SHARED_SECRET=dev-shared-secret
+ADMIN_PASSWORD=dev-admin
+FORCE_HTTPS=false

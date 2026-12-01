@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>青志獎簽名管理</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="wrap login">
+    <header class="page-head">
+      <p class="eyebrow">SITCON · 青志獎同意書</p>
+      <h1>簽名管理</h1>
+    </header>
+    <form class="card" method="post" action="/admin/login">
+      <label class="field">
+        <span>管理密碼</span>
+        <input type="password" name="password" autocomplete="current-password" required autofocus>
+      </label>
+      <p class="form-error" id="error" role="alert" hidden>密碼錯誤，請再試一次。</p>
+      <button class="btn primary" type="submit">登入</button>
+    </form>
+  </main>
+  <script src="/admin-login.js"></script>
+</body>
+</html>

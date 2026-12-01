@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>青志獎簽名管理</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="wrap wide">
+    <header class="page-head">
+      <p class="eyebrow">SITCON · 青志獎同意書</p>
+      <h1>簽名管理</h1>
+    </header>
+
+    <section class="card">
+      <div class="toolbar">
+        <span class="stats" id="stats">載入中…</span>
+        <span class="spacer"></span>
+        <button class="btn primary" id="export" type="button" disabled>下載 PDF</button>
+        <form method="post" action="/admin/logout"><button class="btn ghost" type="submit">登出</button></form>
+      </div>
+      <p class="muted small" id="closed" hidden>目前已停止收簽名（SIGNING_CLOSED=true）。</p>
+      <div class="table-wrap">
+        <table class="signers">
+          <thead>
+            <tr><th>格子</th><th>姓名</th><th>Email</th><th>狀態</th><th>簽名</th><th>最後簽名時間</th><th>簽名次數</th><th>試算表</th></tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <script src="/vendor/pdf-lib.min.js"></script>
+  <script src="/export.js"></script>
+  <script src="/admin.js"></script>
+</body>
+</html>

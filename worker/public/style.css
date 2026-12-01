@@ -1,0 +1,311 @@
+:root {
+  --bg: #f4f3ef;
+  --card: #ffffff;
+  --text: #1d1d1b;
+  --muted: #6b6a64;
+  --line: #dddbd3;
+  --accent: #1f5f8b;
+  --accent-text: #ffffff;
+  --ok: #2f7a4b;
+  --ok-bg: #eaf5ee;
+  --danger: #b3261e;
+  --danger-bg: #fbeceb;
+  --radius: 12px;
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161615;
+    --card: #222220;
+    --text: #ecebe6;
+    --muted: #a3a19a;
+    --line: #3a3935;
+    --accent: #6fb0de;
+    --accent-text: #0d1b26;
+    --ok: #7ccb98;
+    --ok-bg: #1c2d22;
+    --danger: #f2a39c;
+    --danger-bg: #3a1f1d;
+    color-scheme: dark;
+  }
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif;
+  line-height: 1.6;
+  -webkit-text-size-adjust: 100%;
+}
+
+.wrap { max-width: 640px; margin: 0 auto; padding: 24px 16px 64px; }
+button, a, label, input { touch-action: manipulation; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wrap.wide { max-width: 1100px; }
+
+.page-head { margin: 8px 0 20px; }
+.eyebrow { margin: 0; color: var(--muted); font-size: 14px; }
+h1 { margin: 4px 0 0; font-size: 24px; line-height: 1.35; }
+h2 { margin: 0 0 12px; font-size: 18px; }
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 20px;
+  margin-bottom: 16px;
+}
+
+.muted { color: var(--muted); }
+.nowrap { white-space: nowrap; }
+.small { font-size: 14px; }
+p { margin: 0 0 8px; }
+a { color: var(--accent); }
+
+.greeting { font-size: 18px; }
+
+.status {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--ok-bg);
+}
+.status-title { color: var(--ok); font-weight: 600; margin: 0; }
+
+.notice { margin-top: 12px; padding: 10px 14px; border-radius: 10px; background: var(--danger-bg); color: var(--danger); }
+
+.consent summary { cursor: pointer; color: var(--accent); font-weight: 500; }
+.consent-body { margin-top: 12px; max-height: 360px; overflow: auto; padding: 12px 14px; border: 1px solid var(--line); border-radius: 8px; font-size: 15px; }
+.consent-title { font-weight: 600; text-align: center; }
+.consent-body ol { margin: 0 0 8px; padding-left: 1.4em; }
+
+.check { display: flex; gap: 10px; align-items: flex-start; margin: 4px 0 16px; cursor: pointer; }
+/* 自訂勾選框：iOS 深色模式的原生樣式未勾選時是一塊黑，看不出能勾 */
+.check input {
+  appearance: none;
+  -webkit-appearance: none;
+  display: grid;
+  place-content: center;
+  width: 22px;
+  height: 22px;
+  margin: 2px 0 0;
+  border: 2px solid var(--muted);
+  border-radius: 6px;
+  background: var(--card);
+  flex: none;
+  cursor: pointer;
+}
+.check input::after {
+  content: "";
+  width: 6px;
+  height: 11px;
+  margin-top: -2px;
+  border: solid var(--accent-text);
+  border-width: 0 2.5px 2.5px 0;
+  transform: rotate(45deg) scale(0);
+  transition: transform 0.1s;
+}
+.check input:checked { background: var(--accent); border-color: var(--accent); }
+.check input:checked::after { transform: rotate(45deg) scale(1); }
+
+.tabs { display: flex; gap: 4px; padding: 4px; border-radius: 10px; background: var(--bg); margin-bottom: 14px; }
+.tab {
+  flex: 1;
+  border: 0;
+  min-height: 40px;
+  padding: 9px 8px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+.tab[aria-selected="true"] { background: var(--card); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgb(0 0 0 / 0.08); }
+
+/* 簽名板固定白底黑墨水，跟紙本一致 */
+.pad-wrap { position: relative; border: 1px solid var(--line); border-radius: 10px; background: #fff; overflow: hidden; }
+#pad {
+  display: block;
+  width: 100%;
+  aspect-ratio: 5 / 2;
+  /* 手機橫放時不要超出畫面 */
+  max-height: 62svh;
+  touch-action: none;
+  cursor: crosshair;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+/* 提示文字和基準線用偽元素畫，iOS 長按時不會被當成文字選取 */
+.pad-wrap { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.pad-wrap::before {
+  content: "請在這裡簽名";
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #b5b3ab;
+  pointer-events: none;
+}
+.pad-wrap.has-ink::before { display: none; }
+.pad-wrap::after {
+  content: "";
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  bottom: 22%;
+  border-bottom: 1px dashed #d3d1c8;
+  pointer-events: none;
+}
+/* 簽名時暫停整頁的文字選取，手指畫出簽名板外也不會選到字 */
+.signing, .signing * { -webkit-user-select: none !important; user-select: none !important; }
+
+.row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+
+.btn {
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  padding: 9px 16px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.btn { min-height: 44px; }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn.primary { width: 100%; margin-top: 16px; padding: 12px; background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+.btn.ghost { background: transparent; }
+
+.drop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 28px 16px;
+  border: 2px dashed var(--line);
+  border-radius: 10px;
+  text-align: center;
+  cursor: pointer;
+}
+.drop.over { border-color: var(--accent); }
+.pointer-coarse { display: none; }
+@media (pointer: coarse) {
+  .pointer-fine { display: none; }
+  .pointer-coarse { display: inline; }
+}
+
+@media (hover: hover) {
+  .btn:not(:disabled):hover { border-color: var(--muted); }
+  .btn.primary:not(:disabled):hover { filter: brightness(1.08); border-color: var(--accent); }
+  .tab:not([aria-selected="true"]):hover { color: var(--text); }
+  .drop:hover { border-color: var(--muted); }
+}
+.drop input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+
+#upload-tools { margin-top: 14px; }
+#upload-tools .check { margin-bottom: 8px; }
+.slider { display: flex; gap: 12px; align-items: center; min-height: 44px; }
+.slider input { flex: 1; accent-color: var(--accent); }
+
+.preview { margin-top: 18px; }
+.cell-mock {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: 360px;
+  aspect-ratio: 94.5 / 40.3;
+  border: 1px solid #555;
+  background: #fff;
+  color: #000;
+  font-family: "Times New Roman", serif;
+}
+/* 百分比 = pt ÷ 格寬 94.5pt，跟 pdf.ts 的留白一致 */
+.cell-no { flex: none; width: 18%; padding-left: 6.7%; font-size: clamp(14px, 4vw, 18px); }
+.cell-mock img { flex: 1; min-width: 0; height: 86%; margin-right: 2.6%; object-fit: contain; object-position: left center; }
+
+.form-error { margin-top: 12px; color: var(--danger); }
+
+.login { max-width: 420px; padding-top: 12vh; }
+.field { display: flex; flex-direction: column; gap: 6px; }
+.field input {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px; /* 小於 16px 時 iOS 會自動放大畫面 */
+}
+.submit-hint { margin: 8px 0 0; text-align: center; }
+
+.done h2 { color: var(--ok); }
+
+/* 管理頁 */
+.toolbar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 16px; }
+.toolbar .btn.primary { width: auto; margin: 0; padding: 9px 16px; text-decoration: none; display: inline-flex; align-items: center; }
+.toolbar .spacer { flex: 1; }
+.stats { font-size: 15px; }
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; vertical-align: middle; }
+th { color: var(--muted); font-weight: 500; }
+td img { height: 36px; max-width: 120px; object-fit: contain; background: #fff; border-radius: 4px; }
+.tag { display: inline-block; padding: 1px 8px; border-radius: 99px; font-size: 13px; }
+.tag.ok { background: var(--ok-bg); color: var(--ok); }
+.tag.wait { background: var(--bg); color: var(--muted); }
+.tag.warn { background: var(--danger-bg); color: var(--danger); }
+
+/* 平板直向 */
+@media (min-width: 600px) {
+  .sign-page { max-width: 760px; padding-top: 40px; }
+  h1 { font-size: 28px; }
+  .card { padding: 24px; }
+}
+
+/* 電腦、平板橫向：左邊看同意書，右邊簽名 */
+@media (min-width: 960px) {
+  .sign-page { max-width: 1160px; }
+  .layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    gap: 24px;
+    align-items: start;
+  }
+  /* 簽名區固定在畫面上；比視窗高時在欄內捲動，送出鈕才不會被擠出畫面 */
+  .col-sign { position: sticky; top: 24px; max-height: calc(100vh - 48px); overflow-y: auto; border-radius: var(--radius); }
+  .col-sign .card { margin-bottom: 0; }
+  .cell-mock { max-width: 300px; }
+  .consent summary { display: none; }
+  .consent-body { margin-top: 0; max-height: none; overflow: visible; padding: 0; border: 0; }
+  .consent + p { margin-top: 12px; }
+}
+
+/* 管理頁在手機上把每一列排成卡片 */
+@media (max-width: 640px) {
+  table.signers thead { display: none; }
+  table.signers, table.signers tbody, table.signers tr, table.signers td { display: block; }
+  table.signers tr { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  table.signers td { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; border: 0; white-space: normal; }
+  table.signers td::before { content: attr(data-label); color: var(--muted); flex: none; }
+  table.signers td:empty { display: none; }
+}
+
+@media (max-width: 480px) {
+  h1 { font-size: 21px; }
+  .card { padding: 16px; }
+  .status { flex-direction: column; align-items: flex-start; }
+  .toolbar .spacer { display: none; }
+  .toolbar .stats { width: 100%; }
+  .toolbar .btn { flex: 1; justify-content: center; white-space: nowrap; }
+  .toolbar form { display: contents; }
+}

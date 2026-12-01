@@ -1,0 +1,262 @@
+/**
+ * 青志獎同意書簽名：Google 表單回應試算表的 Apps Script（容器綁定）
+ *
+ * 1. 表單送出 → 跟 Worker 取得專屬簽名連結 → 用執行 setup 的帳號的 Gmail 寄給填表人（可指定寄件別名）
+ * 2. 每 5 分鐘向 Worker 拉取新的簽名狀態，寫回這份試算表
+ *    （試算表在共用雲端硬碟裡時，Apps Script 不能部署成網頁應用程式，所以由這邊主動拉）
+ *
+ * 指令碼屬性（專案設定 → 指令碼屬性）：
+ *   WORKER_URL     Worker 的網址，例：https://sign.example.org
+ *   SHARED_SECRET  與 Worker 的 SHARED_SECRET 相同
+ *   MAIL_FROM      （選填）寄件地址，必須是執行 setup 那個帳號在 Gmail「以這個地址寄送郵件」設定好的別名；
+ *                  沒設定就用帳號本身的地址寄出
+ */
+
+const CONFIG = {
+  // 表單題目（試算表欄位標題）
+  NAME_HEADER: '姓名',
+  // 表單「收集電子郵件地址」產生的欄位，或自訂的 Email 題目；依序找第一個存在的
+  EMAIL_HEADERS: ['電子郵件地址', 'Email Address', 'Email', 'E-mail'],
+  // 由這支程式維護的欄位，沒有的話會自動加在最右邊
+  COLUMNS: {
+    link: '簽名連結',
+    mail: '寄信狀態',
+    status: '簽名狀態',
+    signedAt: '簽名時間',
+    seq: '同意書格子',
+  },
+  MAIL_SUBJECT: '【SITCON】青志獎個人資料同意書線上簽名',
+  MAIL_SENDER_NAME: 'SITCON 學生計算機年會',
+};
+
+const MAIL_SENT_PREFIX = '已寄送';
+
+/** 第一次使用時手動執行一次：建立觸發條件與欄位。 */
+function setup() {
+  checkMailFrom_();
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  ScriptApp.getProjectTriggers().forEach((t) => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('onFormSubmit').forSpreadsheet(ss).onFormSubmit().create();
+  // Gmail 有每日寄信上限，寄失敗的會在之後自動重寄
+  ScriptApp.newTrigger('sendPending').timeBased().everyHours(1).create();
+  ScriptApp.newTrigger('syncStatus').timeBased().everyMinutes(5).create();
+  getColumns_(getResponseSheet_());
+}
+
+function onFormSubmit(e) {
+  const sheet = e.range.getSheet();
+  withLock_(() => processRow_(sheet, e.range.getRow()));
+}
+
+/** 補寄所有還沒寄出的連結（也可以手動執行，例如表單在安裝前就有回應時）。 */
+function sendPending() {
+  withLock_(() => {
+    const sheet = getResponseSheet_();
+    const cols = getColumns_(sheet);
+    const last = sheet.getLastRow();
+    if (last < 2) return;
+    const mail = sheet.getRange(2, cols.mail, last - 1, 1).getValues();
+    for (let i = 0; i < mail.length; i++) {
+      if (String(mail[i][0]).indexOf(MAIL_SENT_PREFIX) !== 0) {
+        if (!processRow_(sheet, i + 2)) break; // 額度用完就等下一輪
+      }
+    }
+  });
+}
+
+/** 強制重寄某一列（在試算表選取該列後執行）。 */
+function resendSelectedRow() {
+  const sheet = SpreadsheetApp.getActiveSheet();
+  const row = sheet.getActiveRange().getRow();
+  if (row < 2) return;
+  const cols = getColumns_(sheet);
+  sheet.getRange(row, cols.mail).setValue('');
+  withLock_(() => processRow_(sheet, row));
+}
+
+/** 處理一列：取得連結並寄信。回傳 false 表示寄信額度用完。 */
+function processRow_(sheet, row) {
+  const cols = getColumns_(sheet);
+  const width = sheet.getLastColumn();
+  const values = sheet.getRange(row, 1, 1, width).getValues()[0];
+  const name = String(values[cols.name - 1]).trim();
+  const email = String(values[cols.email - 1]).trim();
+  if (!name || !email) {
+    sheet.getRange(row, cols.mail).setValue('缺少姓名或 Email');
+    return true;
+  }
+
+  let link = String(values[cols.link - 1]).trim();
+  if (!link) {
+    try {
+      link = createInvite_(name, email);
+    } catch (err) {
+      sheet.getRange(row, cols.mail).setValue('待寄送（' + err.message + '）');
+      return true;
+    }
+    sheet.getRange(row, cols.link).setValue(link);
+    if (!values[cols.status - 1]) sheet.getRange(row, cols.status).setValue('未簽名');
+  }
+
+  if (MailApp.getRemainingDailyQuota() < 1) {
+    sheet.getRange(row, cols.mail).setValue('待寄送（今日 Gmail 額度已用完）');
+    return false;
+  }
+  try {
+    const options = { htmlBody: mailHtml_(name, link), name: CONFIG.MAIL_SENDER_NAME };
+    const from = checkMailFrom_();
+    if (from) options.from = from;
+    GmailApp.sendEmail(email, CONFIG.MAIL_SUBJECT, mailText_(name, link), options);
+    sheet.getRange(row, cols.mail).setValue(MAIL_SENT_PREFIX + ' ' + formatTime_(new Date()));
+    return true;
+  } catch (err) {
+    sheet.getRange(row, cols.mail).setValue('待寄送（' + err.message + '）');
+    return !/quota|limit|額度/i.test(err.message);
+  }
+}
+
+function createInvite_(name, email) {
+  return workerFetch_('post', '/api/invites', { name: name, email: email }).url;
+}
+
+function workerFetch_(method, path, body) {
+  const props = PropertiesService.getScriptProperties();
+  const options = {
+    method: method,
+    headers: { Authorization: 'Bearer ' + props.getProperty('SHARED_SECRET') },
+    muteHttpExceptions: true,
+  };
+  if (body) {
+    options.contentType = 'application/json';
+    options.payload = JSON.stringify(body);
+  }
+  const res = UrlFetchApp.fetch(props.getProperty('WORKER_URL').replace(/\/+$/, '') + path, options);
+  if (res.getResponseCode() !== 200) {
+    throw new Error('Worker ' + path + ' 失敗：' + res.getResponseCode() + ' ' + res.getContentText());
+  }
+  return JSON.parse(res.getContentText());
+}
+
+/** 向 Worker 拉取還沒寫進試算表的簽名狀態並寫入（觸發條件每 5 分鐘執行，也可以手動執行）。 */
+function syncStatus() {
+  const pending = workerFetch_('get', '/api/status').signers;
+  if (!pending.length) return;
+
+  withLock_(() => {
+    const sheet = getResponseSheet_();
+    const cols = getColumns_(sheet);
+    const last = sheet.getLastRow();
+    if (last < 2) return;
+
+    // 依連結結尾的 token 找列；同一個 Email 重複填表會拿到同一個連結，每一列都更新
+    const rowsByToken = {};
+    sheet.getRange(2, cols.link, last - 1, 1).getValues().forEach((r, i) => {
+      const token = String(r[0]).split('/s/')[1];
+      if (token) (rowsByToken[token] = rowsByToken[token] || []).push(i + 2);
+    });
+
+    const acked = [];
+    pending.forEach((s) => {
+      const rows = rowsByToken[s.token];
+      if (!rows) return; // 列被刪掉了，就不回報，Worker 會一直留著待同步
+      rows.forEach((row) => {
+        sheet.getRange(row, cols.status).setValue(s.signCount > 1 ? '已簽名（重簽 ' + (s.signCount - 1) + ' 次）' : '已簽名');
+        sheet.getRange(row, cols.signedAt).setValue(formatTime_(new Date(s.signedAt)));
+        sheet.getRange(row, cols.seq).setValue(s.seq);
+      });
+      acked.push({ token: s.token, signCount: s.signCount });
+    });
+    SpreadsheetApp.flush();
+    if (acked.length) workerFetch_('post', '/api/status/ack', { items: acked });
+  });
+}
+
+// ---- 工具 ----
+
+// 別名沒設定好時 GmailApp 會改用帳號本身的地址寄出，所以寄信前先擋下來。回傳要用的寄件地址（沒設定 MAIL_FROM 時為空）
+function checkMailFrom_() {
+  const from = (PropertiesService.getScriptProperties().getProperty('MAIL_FROM') || '').trim();
+  if (!from) return '';
+  const aliases = GmailApp.getAliases().map((a) => a.toLowerCase());
+  if (aliases.indexOf(from.toLowerCase()) === -1) {
+    throw new Error(
+      Session.getEffectiveUser().getEmail() + ' 的 Gmail 沒有 ' + from +
+        ' 這個寄件別名，請到 Gmail 設定 →「帳戶」→「以這個地址寄送郵件」新增並完成驗證',
+    );
+  }
+  return from;
+}
+
+function getResponseSheet_() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  // 連結表單的回應工作表
+  const sheet = ss.getSheets().filter((s) => s.getFormUrl())[0];
+  if (!sheet) throw new Error('找不到連結 Google 表單的工作表');
+  return sheet;
+}
+
+/** 依欄位標題找出欄號（1-based），程式維護的欄位不存在時自動新增。 */
+function getColumns_(sheet) {
+  const lastCol = Math.max(sheet.getLastColumn(), 1);
+  const headers = sheet.getRange(1, 1, 1, lastCol).getValues()[0].map(String);
+  const find = (h) => headers.indexOf(h) + 1;
+
+  const cols = { name: find(CONFIG.NAME_HEADER) };
+  if (!cols.name) throw new Error('找不到「' + CONFIG.NAME_HEADER + '」欄位');
+  cols.email = CONFIG.EMAIL_HEADERS.map(find).filter((c) => c > 0)[0];
+  if (!cols.email) throw new Error('找不到 Email 欄位：' + CONFIG.EMAIL_HEADERS.join(' / '));
+
+  Object.keys(CONFIG.COLUMNS).forEach((key) => {
+    let col = find(CONFIG.COLUMNS[key]);
+    if (!col) {
+      col = headers.length + 1;
+      sheet.getRange(1, col).setValue(CONFIG.COLUMNS[key]);
+      headers.push(CONFIG.COLUMNS[key]);
+    }
+    cols[key] = col;
+  });
+  return cols;
+}
+
+function withLock_(fn) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    return fn();
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function formatTime_(date) {
+  return Utilities.formatDate(date, 'Asia/Taipei', 'yyyy-MM-dd HH:mm:ss');
+}
+
+function mailText_(name, link) {
+  return [
+    name + ' 你好：',
+    '',
+    'SITCON 正在報名教育部青年發展署「青志獎」，需要每位工作人員簽署「個人資料同意書暨切結書」。',
+    '請打開下面的專屬連結，閱讀同意書後直接手寫簽名或上傳簽名圖檔：',
+    '',
+    link,
+    '',
+    '這個連結只屬於你，請不要轉寄給別人。送出後如果想修改，再打開同一個連結重新簽名即可。',
+    '',
+    'SITCON 學生計算機年會',
+  ].join('\n');
+}
+
+function mailHtml_(name, link) {
+  const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+  return (
+    '<div style="font-family:system-ui,-apple-system,\'PingFang TC\',\'Noto Sans TC\',sans-serif;line-height:1.7;color:#1d1d1b;max-width:560px">' +
+    '<p>' + esc(name) + ' 你好：</p>' +
+    '<p>SITCON 正在報名教育部青年發展署「青志獎」，需要每位工作人員簽署「個人資料同意書暨切結書」。請打開下面的專屬連結，閱讀同意書後直接手寫簽名或上傳簽名圖檔。</p>' +
+    '<p style="margin:24px 0"><a href="' + esc(link) + '" style="background:#1f5f8b;color:#fff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:600">前往簽名</a></p>' +
+    '<p style="color:#6b6a64;font-size:14px">按鈕無法使用時，請複製這個網址：<br>' + esc(link) + '</p>' +
+    '<p style="color:#6b6a64;font-size:14px">這個連結只屬於你，請不要轉寄給別人。送出後如果想修改，再打開同一個連結重新簽名即可。</p>' +
+    '<p>SITCON 學生計算機年會</p>' +
+    '</div>'
+  );
+}
