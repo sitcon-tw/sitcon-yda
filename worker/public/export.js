@@ -23,6 +23,9 @@
   const numberWidth = (seq) => 11 + 6 * String(seq).length;
   const PADDING = 2.5;
   const CONCURRENCY = 6;
+  // 頁尾頁碼的範圍（各頁位置相同），拿掉第 3 頁時用來把第 4 頁的「4」換成第 3 頁的「3」
+  const PAGE_NUMBER_BOX = { left: 296, bottom: 33, right: 313, top: 49 };
+  const TABLE_ONLY_PAGE = 2;
 
   function templateCells(doc) {
     const cells = [];
@@ -88,6 +91,39 @@
     return blob.arrayBuffer();
   }
 
+  // 人數不到 140 時，把整列都用不到的格子連同格線一起蓋白；最後一列沒填滿的格子保留
+  async function trimUnusedRows(doc, usedCells) {
+    const white = rgb(1, 1, 1);
+    const left = COLUMN_XS[0] - 2;
+    const right = COLUMN_XS[COLUMN_XS.length - 1] + 2;
+    const usedRows = Math.ceil(usedCells / 5);
+    const pagesInUse = new Set();
+    let rowIndex = 0;
+
+    for (const { pageIndex, ys } of ROW_YS_BY_PAGE) {
+      for (let r = 0; r + 1 < ys.length; r++, rowIndex++) {
+        if (rowIndex < usedRows) {
+          pagesInUse.add(pageIndex);
+          continue;
+        }
+        // 每頁的第一列連上框線一起蓋；其他列保留上一列的底線
+        const top = r === 0 ? ys[r] + 2 : ys[r] - 0.5;
+        const bottom = ys[r + 1] - 2;
+        doc.getPage(pageIndex).drawRectangle({ x: left, y: bottom, width: right - left, height: top - bottom, color: white });
+      }
+    }
+
+    // 第 3 頁只有表格，整頁用不到就拿掉，並把第 4 頁的頁碼換成原本第 3 頁的「3」
+    if (!pagesInUse.has(TABLE_ONLY_PAGE)) {
+      const box = PAGE_NUMBER_BOX;
+      const pageNumber = await doc.embedPage(doc.getPage(TABLE_ONLY_PAGE), box);
+      const lastPage = doc.getPage(TABLE_ONLY_PAGE + 1);
+      lastPage.drawRectangle({ x: box.left, y: box.bottom, width: box.right - box.left, height: box.top - box.bottom, color: white });
+      lastPage.drawPage(pageNumber, { x: box.left, y: box.bottom });
+      doc.removePage(TABLE_ONLY_PAGE);
+    }
+  }
+
   async function fetchBytes(url) {
     const res = await fetch(url, { cache: "no-store" });
     if (!res.ok) throw new Error(`${url} → ${res.status}`);
@@ -149,6 +185,9 @@
         height: h,
       });
     }
+
+    // 最後才刪減，因為拿掉第 3 頁後頁面索引會改變
+    if (maxSeq < cells.length) await trimUnusedRows(doc, maxSeq);
 
     return { bytes: await doc.save(), skipped };
   }
