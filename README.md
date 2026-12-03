@@ -1,86 +1,125 @@
-# 青志獎同意書線上簽名
+# SITCON 青志獎線上簽名系統
 
-讓 SITCON 工作人員線上簽「青志獎 個人資料同意書暨切結書」，系統再把所有簽名依序疊到原始 PDF 的成員格子裡。
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+![Cloudflare Workers](https://img.shields.io/badge/Cloudflare-Workers-F38020?logo=cloudflare&logoColor=white)
+![Google Apps Script](https://img.shields.io/badge/Google-Apps%20Script-4285F4?logo=google&logoColor=white)
 
+讓上百位工作人員線上簽署教育部青年發展署「青志獎」的《個人資料同意書暨切結書》。填完 Google 表單後自動收到專屬簽名連結，簽完的簽名會依序合併進官方 PDF 的成員表格，不用再傳紙本。
+
+## 功能
+
+- **專屬簽名連結**：填完 Google 表單後自動寄出，每人一個連結，可隨時回來重簽
+- **兩種簽名方式**：直接在手機、平板或電腦上手寫，或上傳簽名照片（瀏覽器內自動去背、裁切）
+- **自動合併 PDF**：依簽名先後填進官方同意書的 140 格，超過時照原表格樣式自動補頁
+- **狀態回寫試算表**：簽名狀態、時間、格子編號自動寫回表單回應試算表
+- **管理頁**：查看簽名進度、一鍵下載合併後的 PDF
+- **隱私保護**：簽名頁只顯示遮蔽後的姓名（王O明），也不會顯示已送出的簽名
+
+## 運作方式
+
+```mermaid
+sequenceDiagram
+    participant F as Google 表單
+    participant G as Apps Script
+    participant W as Cloudflare Worker
+    participant U as 簽署者
+    participant A as 管理者
+
+    F->>G: 表單送出
+    G->>W: POST /api/invites
+    W-->>G: 專屬連結
+    G->>U: 用 Gmail 寄出連結
+    U->>W: 開啟連結、手寫或上傳簽名
+    W->>W: 簽名存 R2、狀態存 D1
+    loop 每 5 分鐘
+        G->>W: GET /api/status
+        G->>G: 寫回試算表
+        G->>W: POST /api/status/ack
+    end
+    A->>W: 管理頁下載 PDF（在瀏覽器合併）
 ```
-Google 表單 ─送出→ Apps Script ─POST /api/invites→ Cloudflare Worker（建立專屬 token）
-                        │
-                        └─ 從執行 setup 的帳號的 Gmail 寄出專屬連結 https://<網域>/s/<token>
 
-使用者開連結 → 手寫或上傳簽名（瀏覽器內去背、裁切）→ POST /api/sign/<token>
-                                         │
-                                         └─ 簽名 PNG 存 R2、序號與時間存 D1
+簽名狀態由 Apps Script 定時向 Worker 拉取，而不是 Worker 推送過去。這是因為放在共用雲端硬碟的 Apps Script 無法部署成網頁應用程式。
 
-Apps Script 每 5 分鐘 ─GET /api/status→ 拿到新的簽名狀態 → 寫進試算表 ─POST /api/status/ack→ Worker 標記已同步
+## 技術架構
 
-管理頁 /admin → 查看進度、下載合併後 PDF（在瀏覽器用 pdf-lib 疊到 consent.pdf 的格子上）
-```
-
-- 格子序號依「第一次送出簽名」的先後決定，之後用同一個連結重簽只會換掉簽名、序號不變
-- 簽名頁只顯示遮蔽後的姓名（王O明），也不會顯示已送出的簽名，連結外洩時不會洩漏簽名；簽名只有管理頁（密碼登入）看得到
-- 超過 140 人時，PDF 會在第 4 頁後面照原表格樣式自動補頁
-- 試算表的簽名狀態最多晚 5 分鐘更新。試算表在共用雲端硬碟裡時，Apps Script 不能部署成網頁應用程式，所以由 Apps Script 主動來拉，而不是 Worker 推過去
-
-## 安全設計
-
-- 所有請求先經過 Worker：`http://` 一律轉到 `https://`，並加上 CSP、HSTS、`X-Frame-Options: DENY`、`nosniff`、`no-referrer` 等標頭
-- 簽名連結的 token 是 128-bit 亂數；簽名頁只顯示遮蔽後的姓名，也不提供讀回已送出的簽名
-- 上傳只收 1MB 以內、寬高 4000px 以內的 PNG；管理頁合併前會先用瀏覽器解碼再重新輸出，避免壞掉的 PNG 讓 pdf-lib 卡死
-- 管理頁：密碼登入（HttpOnly、SameSite=Strict cookie），同一個 IP 15 分鐘內失敗 10 次會鎖住；正式環境另外用 Cloudflare Access 保護 `/admin*`
-- Apps Script 和 Worker 之間用 `SHARED_SECRET` 驗證，所有 SQL 都是參數化查詢
-
-**信任範圍**：能看到表單回應試算表的人看得到每個人的簽名連結；能編輯 Apps Script 的人看得到 `SHARED_SECRET`。這兩者都只該開給籌備團隊。
-
-## 目錄
-
-| 路徑 | 內容 |
+| 元件 | 用途 |
 | --- | --- |
-| `worker/src/index.ts` | API 路由（Hono） |
-| `worker/public/export.js` | 在管理者瀏覽器合併 PDF，含從原始 PDF 量出的格線座標 |
-| `worker/public/` | 簽名頁、管理頁、同意書 `consent.pdf`（官方表單，第 2 頁換成勾選「社會青年組」的版本） |
-| `apps-script/` | 表單回應試算表綁定的 Apps Script |
+| [Cloudflare Workers](https://workers.cloudflare.com/) + [Hono](https://hono.dev/) | API、簽名頁、管理頁 |
+| [Cloudflare D1](https://developers.cloudflare.com/d1/) | 簽署者資料、簽名順序 |
+| [Cloudflare R2](https://developers.cloudflare.com/r2/) | 簽名圖檔 |
+| [pdf-lib](https://pdf-lib.js.org/) | 在管理者瀏覽器把簽名疊到 PDF 上 |
+| Google Forms + Apps Script | 收集資料、寄送連結、回寫試算表 |
+
+整套系統在 Cloudflare 免費方案的額度內就能運作。
 
 ## 部署
 
-### 1. Cloudflare Worker
+### 需求
+
+- Node.js 20 以上
+- Cloudflare 帳號（需開通 R2），以及託管在 Cloudflare 的網域
+- Google 帳號（建議用 Google Workspace，每日寄信額度較高）
+
+### 1. 部署 Cloudflare Worker
 
 ```sh
 cd worker
 npm install
-cp wrangler.example.jsonc wrangler.jsonc    # 填入自己的網域（routes）
-npx wrangler d1 create yda-signature        # 把輸出的 database_id 填進 wrangler.jsonc
+cp wrangler.example.jsonc wrangler.jsonc     # 填入自己的網域（routes）
+
+npx wrangler login
+npx wrangler d1 create yda-signature         # 把輸出的 database_id 填進 wrangler.jsonc
 npx wrangler r2 bucket create yda-signatures
 npm run db:migrate:remote
 
-openssl rand -base64 32                     # 產生 SHARED_SECRET
+openssl rand -base64 32                      # 產生 SHARED_SECRET，等一下 Apps Script 也要用
 npx wrangler secret put SHARED_SECRET
 npx wrangler secret put ADMIN_PASSWORD
 npm run deploy
 ```
 
-`wrangler.jsonc` 不進版控：先 `cp wrangler.example.jsonc wrangler.jsonc`，再填入自己的網域（`routes`）和 `database_id`。範本預設關閉 `*.workers.dev` 網址，只用自訂網域。
+### 2. 設定 Google 表單與 Apps Script
 
-### 2. Google 表單與 Apps Script
+1. 建立 Google 表單，至少要有「姓名」題目，並開啟「收集電子郵件地址」
+2. 打開表單的回應試算表 →「擴充功能」→「Apps Script」
+3. 貼上 [`apps-script/Code.gs`](apps-script/Code.gs)；在專案設定勾選「顯示 appsscript.json」，貼上 [`apps-script/appsscript.json`](apps-script/appsscript.json)
+4. 在「專案設定」→「指令碼屬性」填入設定（見下方[設定](#設定)）
+5. 執行一次 `setup` 函式並授權
+6. 自己填一次表單，確認收到信、簽名後幾分鐘內試算表有更新
 
-1. 表單至少要有「姓名」題目，並開啟「收集電子郵件地址」（欄位名稱不同的話，改 `Code.gs` 的 `CONFIG`）
-2. 在表單的回應試算表開「擴充功能 → Apps Script」，貼上 `apps-script/Code.gs`；在專案設定勾選「顯示 appsscript.json」，貼上 `apps-script/appsscript.json`
-3. 專案設定 → 指令碼屬性，新增：
-   - `WORKER_URL`：Worker 的網址，例如 `https://sign.example.org`
-   - `SHARED_SECRET`：跟 Worker 一樣的值
-4. 選 `setup` 函式執行一次並授權，會建立「表單送出」「每小時補寄」「每 5 分鐘同步簽名狀態」三個觸發條件，並在試算表右邊加上狀態欄位。不需要部署成網頁應用程式
-5. 自己填一次表單，確認收到信；簽名後等幾分鐘（或手動執行 `syncStatus`），確認試算表的「簽名狀態」有更新
+## 設定
 
-試算表會多出這幾欄：簽名連結、寄信狀態、簽名狀態、簽名時間、同意書格子。
+### Worker
 
-### 寄信額度
+| 名稱 | 類型 | 說明 |
+| --- | --- | --- |
+| `SHARED_SECRET` | Secret | 與 Apps Script 共用的密鑰 |
+| `ADMIN_PASSWORD` | Secret | 管理頁登入密碼 |
+| `SIGNING_CLOSED` | 變數 | 設為 `"true"` 停止收簽名 |
+| `FORCE_HTTPS` | 變數 | 將 `http://` 轉到 `https://`，本地開發設為 `false` |
 
-用 `GmailApp` 從執行 `setup` 的帳號的 Gmail 寄出，要用其他寄件地址（例如團隊信箱），在指令碼屬性加上 `MAIL_FROM`。這個地址要先在那個帳號的 Gmail 設定 →「帳戶」→「以這個地址寄送郵件」加好並驗證，否則 `setup` 會直接報錯。寄信額度算在執行 `setup` 的帳號上。一般 Gmail 帳號每天上限約 100 封，Google Workspace 約 1500 封。超過額度的那幾列會標成「待寄送」，每小時的觸發條件會自動補寄。要重寄給某個人，在試算表選取那一列，然後在 Apps Script 執行 `resendSelectedRow`。
+### Apps Script 指令碼屬性
 
-## 管理
+| 名稱 | 必填 | 說明 |
+| --- | --- | --- |
+| `WORKER_URL` | ✓ | Worker 的網址，例如 `https://sign.example.org` |
+| `SHARED_SECRET` | ✓ | 與 Worker 相同 |
+| `MAIL_FROM` | | 寄件地址。必須是執行 `setup` 的帳號在 Gmail「以這個地址寄送郵件」設定好的別名 |
 
-- 進度與簽名：`https://<worker>/admin`，輸入 `ADMIN_PASSWORD` 登入，12 小時內不用重新登入
-- 合併後 PDF：管理頁的「下載 PDF」，在瀏覽器裡產生（Workers 免費方案的 CPU 和子請求限制不夠在 Worker 上合併一百多張簽名）
-- 截止收簽名：`wrangler.jsonc` 的 `SIGNING_CLOSED` 改成 `"true"` 後重新部署
+表單欄位名稱不同時，修改 `Code.gs` 開頭的 `CONFIG`。
+
+## 使用
+
+| 要做的事 | 方法 |
+| --- | --- |
+| 查看進度、下載 PDF | 開啟 `https://<網域>/admin`，用 `ADMIN_PASSWORD` 登入 |
+| 補寄沒寄出的信 | 每小時自動補寄，也可以手動執行 `sendPending` |
+| 重寄給某個人 | 在試算表選取那一列，執行 `resendSelectedRow` |
+| 立即同步簽名狀態 | 執行 `syncStatus` |
+| 截止收簽名 | 把 `SIGNING_CLOSED` 設成 `"true"` 後重新部署 |
+
+Apps Script 會在試算表右側新增「簽名連結」「寄信狀態」「簽名狀態」「簽名時間」「同意書格子」五個欄位。
 
 ## 本地開發
 
@@ -89,9 +128,37 @@ cd worker
 cp .dev.vars.example .dev.vars
 npm run db:migrate:local
 npm run dev
+```
 
-# 模擬 Apps Script 建立連結
-curl -X POST localhost:8787/api/invites \
-  -H 'Authorization: Bearer dev-shared-secret' -H 'Content-Type: application/json' \
+模擬 Apps Script 建立一個簽名連結：
+
+```sh
+curl -X POST http://localhost:8787/api/invites \
+  -H 'Authorization: Bearer dev-shared-secret' \
+  -H 'Content-Type: application/json' \
   -d '{"name":"測試","email":"test@example.com"}'
 ```
+
+## 專案結構
+
+```
+.
+├── apps-script/
+│   ├── Code.gs                 # 表單送出、寄信、同步簽名狀態
+│   └── appsscript.json
+└── worker/
+    ├── src/index.ts            # API 路由與安全機制
+    ├── migrations/             # D1 資料表
+    ├── public/
+    │   ├── sign.html / sign.js # 簽名頁（手寫、上傳、去背）
+    │   ├── admin-ui.html       # 管理頁
+    │   ├── export.js           # 合併 PDF，含同意書表格的格線座標
+    │   └── consent.pdf         # 青志獎同意書
+    └── wrangler.example.jsonc
+```
+
+## 授權
+
+程式碼以 [MIT License](LICENSE) 授權。
+
+`worker/public/consent.pdf` 是教育部青年發展署的官方表單，不在此授權範圍內。
