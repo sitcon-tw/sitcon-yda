@@ -4,6 +4,7 @@
  * 1. 表單送出 → 跟 Worker 取得專屬簽名連結 → 用執行 setup 的帳號的 Gmail 寄給填表人（可指定寄件別名）
  * 2. 每 5 分鐘向 Worker 拉取新的簽名狀態，寫回這份試算表
  *    （試算表在共用雲端硬碟裡時，Apps Script 不能部署成網頁應用程式，所以由這邊主動拉）
+ * 3. 試算表上方的「青志獎」選單可以寄提醒信給已填表、還沒簽名的人
  *
  * 指令碼屬性（專案設定 → 指令碼屬性）：
  *   WORKER_URL     Worker 的網址，例：https://sign.example.org
@@ -24,9 +25,13 @@ const CONFIG = {
     status: '簽名狀態',
     signedAt: '簽名時間',
     seq: '同意書格子',
+    reminder: '提醒紀錄',
   },
   MAIL_SUBJECT: '【SITCON】青志獎個人資料同意書線上簽名',
+  REMIND_SUBJECT: '【SITCON】提醒：青志獎同意書還沒完成簽名',
   MAIL_SENDER_NAME: 'SITCON 學生計算機年會',
+  // 同一個人在這段時間內不會重複收到提醒，避免不小心按兩次
+  REMIND_MIN_HOURS: 24,
 };
 
 const MAIL_SENT_PREFIX = '已寄送';
@@ -41,6 +46,15 @@ function setup() {
   ScriptApp.newTrigger('sendPending').timeBased().everyHours(1).create();
   ScriptApp.newTrigger('syncStatus').timeBased().everyMinutes(5).create();
   getColumns_(getResponseSheet_());
+}
+
+/** 開啟試算表時加上選單（簡單觸發條件，不用另外設定）。 */
+function onOpen() {
+  SpreadsheetApp.getUi()
+    .createMenu('青志獎')
+    .addItem('寄提醒信給已填表、未簽名的人', 'remindUnsignedFromMenu')
+    .addItem('立即同步簽名狀態', 'syncStatus')
+    .addToUi();
 }
 
 function onFormSubmit(e) {
@@ -103,10 +117,7 @@ function processRow_(sheet, row) {
     return false;
   }
   try {
-    const options = { htmlBody: mailHtml_(name, link), name: CONFIG.MAIL_SENDER_NAME };
-    const from = checkMailFrom_();
-    if (from) options.from = from;
-    GmailApp.sendEmail(email, CONFIG.MAIL_SUBJECT, mailText_(name, link), options);
+    sendMail_(email, CONFIG.MAIL_SUBJECT, mailText_(name, link), mailHtml_(name, link));
     sheet.getRange(row, cols.mail).setValue(MAIL_SENT_PREFIX + ' ' + formatTime_(new Date()));
     return true;
   } catch (err) {
@@ -171,7 +182,105 @@ function syncStatus() {
   });
 }
 
+// ---- 提醒未簽名 ----
+
+/** 選單用：先列出人數，確認後才寄。 */
+function remindUnsignedFromMenu() {
+  const ui = SpreadsheetApp.getUi();
+  try {
+    syncStatus(); // 先更新狀態，避免提醒到剛簽完的人
+  } catch (err) {
+    ui.alert('同步簽名狀態失敗，請稍後再試：' + err.message);
+    return;
+  }
+  const targets = withLock_(() => findReminderTargets_());
+  if (!targets.length) {
+    ui.alert('目前沒有需要提醒的人（已填表、未簽名，且 ' + CONFIG.REMIND_MIN_HOURS + ' 小時內沒提醒過）。');
+    return;
+  }
+  const answer = ui.alert(
+    '寄提醒信',
+    '要寄提醒信給 ' + targets.length + ' 位已填表、還沒簽名的人嗎？\n\n' +
+      targets.slice(0, 15).map((t) => t.name).join('、') + (targets.length > 15 ? ' 等' : ''),
+    ui.ButtonSet.OK_CANCEL,
+  );
+  if (answer !== ui.Button.OK) return;
+  const result = remindUnsigned();
+  ui.alert(
+    '已寄出 ' + result.sent + ' 封提醒信' +
+      (result.failed ? '，' + result.failed + ' 封失敗（原因寫在「提醒紀錄」欄）' : '') +
+      (result.quotaExceeded ? '。今日 Gmail 額度已用完，剩下的明天再寄' : '') + '。',
+  );
+}
+
+/** 寄提醒信給已填表、還沒簽名的人。也可以直接執行，或另外設定成定時觸發。 */
+function remindUnsigned() {
+  return withLock_(() => {
+    const sheet = getResponseSheet_();
+    const cols = getColumns_(sheet);
+    const result = { sent: 0, failed: 0, quotaExceeded: false };
+
+    findReminderTargets_().forEach((t) => {
+      if (result.quotaExceeded) return;
+      if (MailApp.getRemainingDailyQuota() < 1) {
+        result.quotaExceeded = true;
+        return;
+      }
+      let record;
+      try {
+        sendMail_(t.email, CONFIG.REMIND_SUBJECT, remindText_(t.name, t.link), remindHtml_(t.name, t.link));
+        record = '已提醒 ' + (t.count + 1) + ' 次｜最後 ' + formatTime_(new Date());
+        result.sent++;
+      } catch (err) {
+        record = (t.count ? '已提醒 ' + t.count + ' 次｜' : '') + '提醒失敗：' + err.message;
+        result.failed++;
+        if (/quota|limit|額度/i.test(err.message)) result.quotaExceeded = true;
+      }
+      t.rows.forEach((row) => sheet.getRange(row, cols.reminder).setValue(record));
+    });
+    return result;
+  });
+}
+
+/** 找出要提醒的人：已寄過簽名連結、還沒簽名、最近沒提醒過。同一個連結只寄一次。 */
+function findReminderTargets_() {
+  const sheet = getResponseSheet_();
+  const cols = getColumns_(sheet);
+  const last = sheet.getLastRow();
+  if (last < 2) return [];
+  const values = sheet.getRange(2, 1, last - 1, sheet.getLastColumn()).getValues();
+  const cutoff = Date.now() - CONFIG.REMIND_MIN_HOURS * 3600 * 1000;
+  const byLink = {};
+
+  values.forEach((r, i) => {
+    const link = String(r[cols.link - 1]).trim();
+    const mailed = String(r[cols.mail - 1]).indexOf(MAIL_SENT_PREFIX) === 0;
+    const signed = String(r[cols.status - 1]).indexOf('已簽名') === 0;
+    if (!link || !mailed || signed) return;
+
+    const record = String(r[cols.reminder - 1]);
+    const count = Number((record.match(/已提醒 (\d+) 次/) || [])[1] || 0);
+    const lastAt = (record.match(/最後 (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/) || [])[1];
+    if (lastAt && new Date(lastAt.replace(' ', 'T') + '+08:00').getTime() > cutoff) return;
+
+    // 同一個 Email 重複填表會有多列共用一個連結，以最後一列的姓名和 Email 為準
+    const t = (byLink[link] = byLink[link] || { link: link, rows: [], count: 0 });
+    t.rows.push(i + 2);
+    t.name = String(r[cols.name - 1]).trim();
+    t.email = String(r[cols.email - 1]).trim();
+    t.count = Math.max(t.count, count);
+  });
+  return Object.keys(byLink).map((k) => byLink[k]);
+}
+
 // ---- 工具 ----
+
+function sendMail_(to, subject, text, html) {
+  const options = { htmlBody: html, name: CONFIG.MAIL_SENDER_NAME };
+  const from = checkMailFrom_();
+  if (from) options.from = from;
+  GmailApp.sendEmail(to, subject, text, options);
+}
 
 // 別名沒設定好時 GmailApp 會改用帳號本身的地址寄出，所以寄信前先擋下來。回傳要用的寄件地址（沒設定 MAIL_FROM 時為空）
 function checkMailFrom_() {
@@ -248,14 +357,46 @@ function mailText_(name, link) {
 }
 
 function mailHtml_(name, link) {
+  return mailLayout_(
+    name,
+    '<p>SITCON 正在報名教育部青年發展署「青志獎」，需要每位工作人員簽署「個人資料同意書暨切結書」。請打開下面的專屬連結，閱讀同意書後直接手寫簽名或上傳簽名圖檔。</p>',
+    link,
+  );
+}
+
+function remindText_(name, link) {
+  return [
+    name + ' 你好：',
+    '',
+    '你已經填寫青志獎的個資表單，但「個人資料同意書暨切結書」還沒完成簽名。',
+    '請打開下面的專屬連結完成簽名，只要一兩分鐘：',
+    '',
+    link,
+    '',
+    '如果最近已經簽好了，可以忽略這封信。這個連結只屬於你，請不要轉寄給別人。',
+    '',
+    'SITCON 學生計算機年會',
+  ].join('\n');
+}
+
+function remindHtml_(name, link) {
+  return mailLayout_(
+    name,
+    '<p>你已經填寫青志獎的個資表單，但「個人資料同意書暨切結書」<strong>還沒完成簽名</strong>。請打開下面的專屬連結完成簽名，只要一兩分鐘。</p>',
+    link,
+    '如果最近已經簽好了，可以忽略這封信。',
+  );
+}
+
+function mailLayout_(name, intro, link, note) {
   const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
   return (
     '<div style="font-family:system-ui,-apple-system,\'PingFang TC\',\'Noto Sans TC\',sans-serif;line-height:1.7;color:#1d1d1b;max-width:560px">' +
     '<p>' + esc(name) + ' 你好：</p>' +
-    '<p>SITCON 正在報名教育部青年發展署「青志獎」，需要每位工作人員簽署「個人資料同意書暨切結書」。請打開下面的專屬連結，閱讀同意書後直接手寫簽名或上傳簽名圖檔。</p>' +
+    intro +
     '<p style="margin:24px 0"><a href="' + esc(link) + '" style="background:#1f5f8b;color:#fff;padding:12px 22px;border-radius:8px;text-decoration:none;font-weight:600">前往簽名</a></p>' +
     '<p style="color:#6b6a64;font-size:14px">按鈕無法使用時，請複製這個網址：<br>' + esc(link) + '</p>' +
-    '<p style="color:#6b6a64;font-size:14px">這個連結只屬於你，請不要轉寄給別人。送出後如果想修改，再打開同一個連結重新簽名即可。</p>' +
+    '<p style="color:#6b6a64;font-size:14px">' + (note ? note : '') + '這個連結只屬於你，請不要轉寄給別人。送出後如果想修改，再打開同一個連結重新簽名即可。</p>' +
     '<p>SITCON 學生計算機年會</p>' +
     '</div>'
   );
