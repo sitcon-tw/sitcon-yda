@@ -4,7 +4,7 @@
  * 1. 表單送出 → 跟 Worker 取得專屬簽名連結 → 用執行 setup 的帳號的 Gmail 寄給填表人（可指定寄件別名）
  * 2. 每 5 分鐘向 Worker 拉取新的簽名狀態，寫回這份試算表
  *    （試算表在共用雲端硬碟裡時，Apps Script 不能部署成網頁應用程式，所以由這邊主動拉）
- * 3. 試算表上方的「青志獎」選單可以寄提醒信給已填表、還沒簽名的人
+ * 3. 試算表上方的「青志獎」選單可以寄提醒信給已填表、還沒簽名的人；另外每三天晚上 8 點自動提醒一次
  *
  * 指令碼屬性（專案設定 → 指令碼屬性）：
  *   WORKER_URL     Worker 的網址，例：https://sign.example.org
@@ -30,8 +30,12 @@ const CONFIG = {
   MAIL_SUBJECT: '【SITCON】青志獎個人資料同意書線上簽名',
   REMIND_SUBJECT: '【SITCON】提醒：青志獎同意書還沒完成簽名',
   MAIL_SENDER_NAME: 'SITCON 學生計算機年會',
-  // 同一個人在這段時間內不會重複收到提醒，避免不小心按兩次
+  // 手動提醒：同一個人在這段時間內不會重複收到，避免不小心按兩次
   REMIND_MIN_HOURS: 24,
+  // 自動提醒：每幾天、幾點執行；這段時間內收過提醒（包含手動）的人這次跳過
+  AUTO_REMIND_EVERY_DAYS: 3,
+  AUTO_REMIND_HOUR: 20,
+  AUTO_REMIND_MIN_HOURS: 60,
 };
 
 const MAIL_SENT_PREFIX = '已寄送';
@@ -45,7 +49,28 @@ function setup() {
   // Gmail 有每日寄信上限，寄失敗的會在之後自動重寄
   ScriptApp.newTrigger('sendPending').timeBased().everyHours(1).create();
   ScriptApp.newTrigger('syncStatus').timeBased().everyMinutes(5).create();
+  createAutoRemindTrigger_();
   getColumns_(getResponseSheet_());
+}
+
+/** 收件結束後執行，停止自動提醒（其他觸發條件不受影響）。要恢復就執行 startAutoRemind。 */
+function stopAutoRemind() {
+  ScriptApp.getProjectTriggers()
+    .filter((t) => t.getHandlerFunction() === 'autoRemind')
+    .forEach((t) => ScriptApp.deleteTrigger(t));
+}
+
+function startAutoRemind() {
+  stopAutoRemind();
+  createAutoRemindTrigger_();
+}
+
+function createAutoRemindTrigger_() {
+  ScriptApp.newTrigger('autoRemind')
+    .timeBased()
+    .everyDays(CONFIG.AUTO_REMIND_EVERY_DAYS)
+    .atHour(CONFIG.AUTO_REMIND_HOUR)
+    .create();
 }
 
 /** 開啟試算表時加上選單（簡單觸發條件，不用另外設定）。 */
@@ -213,14 +238,20 @@ function remindUnsignedFromMenu() {
   );
 }
 
-/** 寄提醒信給已填表、還沒簽名的人。也可以直接執行，或另外設定成定時觸發。 */
-function remindUnsigned() {
+/** 定時觸發條件執行：先同步狀態，再提醒最近沒收過提醒的人。 */
+function autoRemind() {
+  syncStatus();
+  remindUnsigned(CONFIG.AUTO_REMIND_MIN_HOURS);
+}
+
+/** 寄提醒信給已填表、還沒簽名，而且 minHours 小時內沒收過提醒的人。 */
+function remindUnsigned(minHours) {
   return withLock_(() => {
     const sheet = getResponseSheet_();
     const cols = getColumns_(sheet);
     const result = { sent: 0, failed: 0, quotaExceeded: false };
 
-    findReminderTargets_().forEach((t) => {
+    findReminderTargets_(minHours).forEach((t) => {
       if (result.quotaExceeded) return;
       if (MailApp.getRemainingDailyQuota() < 1) {
         result.quotaExceeded = true;
@@ -242,14 +273,14 @@ function remindUnsigned() {
   });
 }
 
-/** 找出要提醒的人：已寄過簽名連結、還沒簽名、最近沒提醒過。同一個連結只寄一次。 */
-function findReminderTargets_() {
+/** 找出要提醒的人：已寄過簽名連結、還沒簽名、minHours 小時內沒提醒過。同一個連結只寄一次。 */
+function findReminderTargets_(minHours) {
   const sheet = getResponseSheet_();
   const cols = getColumns_(sheet);
   const last = sheet.getLastRow();
   if (last < 2) return [];
   const values = sheet.getRange(2, 1, last - 1, sheet.getLastColumn()).getValues();
-  const cutoff = Date.now() - CONFIG.REMIND_MIN_HOURS * 3600 * 1000;
+  const cutoff = Date.now() - (minHours || CONFIG.REMIND_MIN_HOURS) * 3600 * 1000;
   const byLink = {};
 
   values.forEach((r, i) => {
