@@ -9,7 +9,7 @@
   const COLUMN_XS = [68.12, 162.62, 257.38, 352.12, 446.62, 541.38];
   const ROW_YS_BY_PAGE = [
     // 第 2 頁：1–50
-    { pageIndex: 1, ys: [510.0, 469.88, 429.38, 389.12, 348.88, 308.62, 268.12, 228.0, 187.62, 147.38, 107.12] },
+    { pageIndex: 1, ys: [509.88, 469.75, 429.38, 389.12, 348.88, 308.38, 268.12, 227.88, 187.62, 147.38, 106.88] },
     // 第 3 頁：51–135
     {
       pageIndex: 2,
@@ -23,6 +23,10 @@
   const numberWidth = (seq) => 11 + 6 * String(seq).length;
   const PADDING = 2.5;
   const CONCURRENCY = 6;
+
+  // 第 4 頁「中華民國＿年＿月」要填的日期，以及從 consent.pdf 量出的空格中心（「國」與「年」、「年」與「月」之間）
+  const SIGN_DATE = { year: "115", month: "12" };
+  const DATE_LINE = { pageIndex: 3, yearCenterX: 373.75, monthCenterX: 460.69, baseline: 475.5, size: 14 };
 
   function templateCells(doc) {
     const cells = [];
@@ -88,6 +92,18 @@
     return blob.arrayBuffer();
   }
 
+  async function drawSignDate(doc) {
+    const font = await doc.embedFont(StandardFonts.TimesRoman);
+    const page = doc.getPage(DATE_LINE.pageIndex);
+    for (const [text, centerX] of [
+      [SIGN_DATE.year, DATE_LINE.yearCenterX],
+      [SIGN_DATE.month, DATE_LINE.monthCenterX],
+    ]) {
+      const width = font.widthOfTextAtSize(text, DATE_LINE.size);
+      page.drawText(text, { x: centerX - width / 2, y: DATE_LINE.baseline, size: DATE_LINE.size, font });
+    }
+  }
+
   async function fetchBytes(url) {
     const res = await fetch(url, { cache: "no-store" });
     if (!res.ok) throw new Error(`${url} → ${res.status}`);
@@ -149,6 +165,8 @@
         height: h,
       });
     }
+
+    await drawSignDate(doc);
 
     return { bytes: await doc.save(), skipped };
   }
